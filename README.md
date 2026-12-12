@@ -122,25 +122,29 @@ bash build_dmg.sh
 ```
 Sources/
 ├── Whiteout/
-│   ├── main.swift                — AppKit 진입부, NSApplication 실행
-│   └── AppDelegate.swift         — StatusBarController 및 DisplayManager 라이프사이클 관리
+│   ├── main.swift                   — AppKit 진입부, 단일 인스턴스 가드 및 NSApplication 실행
+│   └── AppDelegate.swift            — StatusBarController 및 DisplayManager 라이프사이클 관리
 └── WhiteOutKit/
-    ├── StatusBarController.swift — NSStatusItem + NSPopover + NSMenu 관리
-    ├── DisplayManager.swift      — 다중 모니터 감마 테이블 관리 및 서비스 주입
-    ├── ContentView.swift         — NSHostingController로 마운트되는 메인 SwiftUI 뷰
-    ├── CurveGraphView.swift      — 감마 곡선 실시간 시각화 그래프 뷰
-    ├── DetailsSectionView.swift   — 다중 모니터, 앱 규칙, 시간 규칙 등 상세 제어 뷰
-    ├── Models.swift              — 규칙(Rule) 및 비즈니스 데이터 모델 정의
-    ├── LocalizedStrings.swift    — 6개 국어 다국어 번역 딕셔너리
-    ├── ShortcutRecorderView.swift — Carbon API 기반 글로벌 단축키 녹화용 뷰
-    ├── Shortcuts.swift           — 단축키 등록 및 Carbon HotKey 연동 정의
-    └── UpdateChecker.swift        — GitHub Releases 기반 자동 업데이트 엔진
+    ├── AppInstanceGuard.swift       — NSRunningApplication + POSIX flock 단일 인스턴스 가드
+    ├── StatusBarController.swift    — NSStatusItem + NSPopover + NSMenu 관리
+    ├── WindowPositionStabilizer.swift — 팝오버 2D 좌표(X/MaxY) 고정 엔진
+    ├── DisplayManager.swift         — 다중 모니터 감마 테이블 관리 및 서비스 주입
+    ├── DisplayServices.swift        — CoreGraphics/Workspace/Clock/SMAppService 프로토콜
+    ├── ContentView.swift            — NSHostingController로 마운트되는 메인 SwiftUI 뷰
+    ├── CurveGraphView.swift         — 감마 곡선 실시간 시각화 그래프 뷰
+    ├── DetailsSectionView.swift     — 다중 모니터, 앱 규칙, 시간 규칙 등 상세 제어 뷰
+    ├── Models.swift                 — 규칙(Rule) 및 비즈니스 데이터 모델 정의
+    ├── LocalizedStrings.swift       — 6개 국어 다국어 번역 딕셔너리
+    ├── ShortcutRecorderView.swift   — Carbon API 기반 글로벌 단축키 녹화용 뷰
+    ├── Shortcuts.swift              — 단축키 등록 및 Carbon HotKey 연동 정의
+    └── UpdateChecker.swift          — GitHub Releases 기반 자동 업데이트 엔진
 ```
 
 ## 업데이트 내역
 
 | 버전 | 내용 |
 |---|---|
+| **v2.3.1** | **다중 모니터 무결성 격리, 자동화 규칙 즉시 전환 및 팝오버 상단 앵커 안정화**<br>- 개별 모니터 1대만 0%/Off로 전환할 때 전역 API(`CGDisplayRestoreColorSyncSettings`)가 호출되어 다른 모니터의 감쇄까지 풀리던 결함을 차단(모든 활성 모니터가 0%일 때만 전역 복원)하고, 개별 모니터 선택 시 전역 `UserDefaults` 오염 및 하드웨어 워치독 중단 문제를 해결<br>- 시스템 디스플레이 이벤트 시 OS가 새로 설정한 기준 테이블(`rLast >= 0.95`)을 구 테이블로 덮어쓰기 전에 먼저 캡처하도록 순서를 교정하고 중복 화면 파라미터 옵저버를 통합<br>- 앱 규칙 이탈/삭제 시 대기 시간(최대 30초) 없이 시간 규칙을 즉시 재평가 인계하며, 활성 앱 규칙 인라인 편집 동기화 및 `+ <앱이름> 추가` 버튼 UX 개선<br>- 팝오버 내 배너(활성 규칙/업데이트) 출현 시 상단 화살표(`maxY`)가 위로 밀려 메뉴바를 침범하지 않도록 상단 엣지 기준 고정 및 좌측/하단 외장 모니터 음수 좌표 지원, 앱·웹 감마 그래프 격자선 역함수 오타 교정 및 30개 단위 테스트 확충 |
 | **v2.3.0** | **자연스러운 60/120Hz 밝기 페이드 전환 엔진 최적화 및 Night Shift 색온도 무왜곡 보존**<br>- On/Off 토글 시 전환 시간(0.12~0.22s) 및 급격한 3차 큐빅 감속(80ms 내 87.5% 완료)으로 인해 발생하던 시각적 즉시 전환 착시를 해결하기 위해, macOS/iOS 네이티브 밝기 페이드 규격에 맞춘 0.30~0.35s 및 2.2차 감속 곡선 완화 엔진 탑재 (슬라이더 조작 시 0.16~0.20s의 빠른 반응성 동시 보장)<br>- Night Shift 활성화 상태에서 Whiteout을 켤 때 인공 색온도 감쇄가 2중 중첩되어 화면이 과도하게 누렇게(오렌지빛으로) 변형되던 왜곡을 완벽 해결하고, 시스템 순정 Night Shift 색온도 비율(Blue/Red)을 100% 무왜곡 유지하도록 순수 화이트포인트 감쇄 수식 확립<br>- 60Hz/120Hz(ProMotion) 타이머 매 프레임마다 `CBBlueLightClient`를 동적 생성/해제하여 발생하던 XPC 연결 오버헤드 및 메인 스레드 프레임 드랍을 정적 인스턴스 캐싱으로 원천 제거하여 0프레임 드랍 버터 페이드 완성<br>- `setEnabled` 상태 변경 시 발생하던 `applyReduction()` 2회 중복 호출 레이스 차단 |
 | **v2.2.8** | **나이트 쉬프트(Night Shift) 색온도 실시간 동기화 및 컬러싱크 자동 복원**<br>- Apple Silicon 및 내장 레티나 디스플레이에서 Whiteout 켬/끔 시 나이트 쉬프트의 따뜻한 색온도(누런 빛)가 차가운 흑백 회색으로 상쇄되던 현상 해결<br>- `CBBlueLightClient`를 통해 나이트 쉬프트의 활성화 상태와 사용자 강도(Strength)를 실시간 감지하여, 나이트 쉬프트 활성화 시 플랑크 색온도 비율(Blue/Green 감쇄)을 GPU LUT에 완벽 동기화 인가<br>- Whiteout 비활성화(Off) 시 `CGDisplayRestoreColorSyncSettings`를 즉시 호출하여 macOS 네이티브 ColorSync 및 나이트 쉬프트 제어권을 잔여 왜곡 없이 100% 매끄럽게 반환 |
 | **v2.2.7** | **단일 인스턴스 보장(Single Instance Guard) 및 중복 실행 시 기존 팝오버 자동 표시**<br>- 메뉴바 상주형(`ActivationPolicy.accessory`) 앱 특성 및 인앱 업데이트/스포트라이트 재실행 시 발생할 수 있던 동일 프로세스 2중 실행(동일 아이콘 2개 노출) 버그 원천 차단<br>- `NSRunningApplication` 및 POSIX 커널 수준의 atomic `flock`을 결합한 2중 가드(`AppInstanceGuard`)를 탑재하여 신규 중복 프로세스는 하드웨어 감마나 UI를 건드리지 않고 1ms 내에 즉시 자진 종료<br>- 중복 실행 시도 시 macOS 분산 알림(`DistributedNotificationCenter`)을 통해 기존에 켜져 있던 Whiteout 인스턴스의 설정창(팝오버)을 부드럽게 띄워주는 네이티브 스마트 UX 구현<br>- 단일 인스턴스 락 및 팝오버 원격 트리거를 검증하는 단위 테스트 3종 추가 (총 23개 테스트 전원 무결성 통과) |
@@ -372,6 +376,7 @@ Sources/
   - [2026-10-15] Apple Silicon 내장 레티나 디스플레이에서 CoreBrightness CCT로 제어되는 나이트 쉬프트 활성 상태에서 CGSetDisplayTransferByTable 인가 시 GPU 감마 LUT가 1:1:1로 덮어씌워져 웜톤이 상쇄되던 현상을 규명함. 1) CBBlueLightClient를 통해 나이트 쉬프트 활성화 여부 및 강도(Strength)를 실시간 감지하여 플랑크 색온도 비율(Blue/Green 감쇄)을 GPU LUT에 직접 연동하고, 2) Off 시 CGDisplayRestoreColorSyncSettings를 호출하여 macOS 네이티브 ColorSync/나이트 쉬프트로 즉각 매끄럽게 반환하도록 개선하여 v2.2.8 정식 배포를 완료함.
   - [2026-10-15] On/Off 전환 시 자연스러운 밝기 페이드 애니메이션 체감 결함의 근본 원인을 규명하고 해결함. 1) 기존 전환 시간(0.12~0.22s) 및 급격한 3차 큐빅 감속(80ms 내 87.5% 완료)으로 인한 시각적 즉시 전환 착시를 macOS 네이티브 규격(0.30~0.35s 및 2.2차 감속 완화)으로 재보정하고, 2) 60Hz 타이머 매 프레임마다 CBBlueLightClient를 동적 생성/해제하여 발생하던 XPC 연결 오버헤드 및 메인 스레드 프레임 드랍을 정적 인스턴스 캐싱으로 원천 제거했으며, 3) setEnabled 중복 호출 레이스를 차단함.
   - [2026-10-15] Apple Silicon Liquid Retina 디스플레이에서 Night Shift 약하게 설정 시 Whiteout On 시 화면이 과도하게 더 누래지던(이중 중첩, Double-warmth) 현상의 하드웨어 파이프라인 원인을 규명함. Apple Silicon은 GPU Gamma LUT 후단(Downstream)의 하드웨어 Display Processing Engine(DPE)에서 CCT 상관색온도를 자동 연산하므로, LUT에서 B/G 채널을 인위적으로 추가 감쇄하면 웜톤이 2중으로 중첩되어 왜곡됨을 밝혀냄. GPU LUT에서는 순수 화이트포인트 스케일 팩터(`sf = 1.0 - pow(t, exp) * (1.0 - maxOutput)`)만 RGB 균일 인가하고, Off 시 `CGDisplayRestoreColorSyncSettings`를 호출하도록 정립하여 사용자가 설정한 macOS 순정 색온도 비율(Blue/Red)을 100% 무왜곡 보존하도록 완성하여 v2.3.0 정식 배포를 완료함.
+  - [2026-12-11] 다중 모니터/자동화 규칙 복합 시나리오 전수 감사를 통해 7가지 잠재 결함을 일괄 패치(v2.3.1)함. 1) `CGDisplayRestoreColorSyncSettings()`는 전역 API이므로 모든 활성 모니터 감쇄율이 0에 도달할 때만 호출하도록 격리하고, 2) 개별 모니터 선택 시 전역 `UserDefaults` 보호 및 `hasAnyActiveDisplayReduction` 기반 워치독 상시 유지, 3) 시스템 디스플레이 이벤트 시 신규 기준 테이블(`rLast >= 0.95`) 선캡처 순서 교정 및 중복 옵저버 통합, 4) 앱 규칙 이탈 시 시간 규칙 즉시 인계 및 `WindowPositionStabilizer`의 상단(`maxY`)·가시 스크린 앵커링 고정으로 동적 높이 변화 및 음수 좌표 외장 모니터까지 100% 안정화함.
 * **Mathematical Explainer**:
   - (여기에 에이전트가 학습 사항을 기록합니다)
 * **Web Frontend Developer**:
@@ -427,49 +432,3 @@ Sources/
 ## 라이선스
 
 MIT
-
-```
-Reduce_whitepoint
-├─ .claude
-│  └─ settings.local.json
-├─ Package.swift
-├─ README.md
-├─ Sources
-│  └─ Whiteout
-│     ├─ AppDelegate.swift
-│     ├─ ContentView.swift
-│     ├─ DisplayManager.swift
-│     ├─ LocalizedStrings.swift
-│     ├─ ShortcutRecorderView.swift
-│     ├─ Shortcuts.swift
-│     ├─ UpdateChecker.swift
-│     └─ WhiteoutApp.swift
-├─ WhiteOut.app
-│  └─ Contents
-│     ├─ Info.plist
-│     ├─ MacOS
-│     │  └─ WhiteOut
-│     ├─ Resources
-│     │  └─ AppIcon.icns
-│     └─ _CodeSignature
-│        └─ CodeResources
-├─ WhiteOut.zip
-├─ assets
-│  ├─ AppIcon.icns
-│  ├─ AppIcon.png
-│  ├─ dmg_background.png
-│  ├─ media__1781458526509.png
-│  ├─ media__1781458648529.png
-│  ├─ media__1781459352094.png
-│  ├─ media__1781619648112.png
-│  ├─ media__1781620166220.png
-│  └─ media__1781620544415.png
-├─ build_dmg.sh
-├─ docs
-│  ├─ index.html
-│  ├─ script.js
-│  └─ style.css
-├─ generate_assets.sh
-└─ mask_icon.swift
-
-```

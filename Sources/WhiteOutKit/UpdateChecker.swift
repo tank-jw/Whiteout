@@ -4,8 +4,8 @@ import AppKit
 /// GitHub Releases API를 통해 최신 버전을 확인하고 자동 업데이트를 수행하는 클래스.
 public class UpdateChecker: ObservableObject {
 
-    // 현재 앱 버전 — 릴리즈 빌드 시 build_dmg.sh의 VERSION="2.3.0"과 함께 업데이트할 것
-    public static let currentVersion = "2.3.0"
+    // 현재 앱 버전 — 릴리즈 빌드 시 build_dmg.sh의 VERSION="2.3.1"과 함께 업데이트할 것
+    public static let currentVersion = "2.3.1"
 
     /// 주기적 재확인 간격 (120시간 = 5일)
     private static let checkIntervalSeconds: TimeInterval = 120 * 3600
@@ -24,10 +24,12 @@ public class UpdateChecker: ObservableObject {
     private var progressObservation: NSKeyValueObservation?
     private var periodicTimer: Timer?
 
-    public init() {
+    public init(autoStart: Bool = true) {
         // View에 의존하지 않고 생성 즉시 주기 확인 시작
-        scheduleTimer()
-        fetchLatestRelease(isManual: false)
+        if autoStart {
+            scheduleTimer()
+            fetchLatestRelease(isManual: false)
+        }
     }
 
     deinit { periodicTimer?.invalidate() }
@@ -169,6 +171,10 @@ public class UpdateChecker: ObservableObject {
 
     // MARK: - 설치
 
+    private func shellSingleQuoted(_ path: String) -> String {
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     private func installUpdate(from tempZip: URL) {
         let fm         = FileManager.default
         let extractDir = fm.temporaryDirectory
@@ -209,6 +215,10 @@ public class UpdateChecker: ObservableObject {
         let currentPID = ProcessInfo.processInfo.processIdentifier
         let logPath = "/tmp/whiteout_updater.log"
 
+        let quotedDestination = shellSingleQuoted(destination.path)
+        let quotedExtractedApp = shellSingleQuoted(extractedApp.path)
+        let quotedExtractDir = shellSingleQuoted(extractDir.path)
+
         let script = """
         #!/bin/bash
         exec > "\(logPath)" 2>&1
@@ -228,16 +238,16 @@ public class UpdateChecker: ObservableObject {
         kill -9 \(currentPID) 2>/dev/null || true
         sleep 0.5
 
-        echo "Replacing old application at '\(destination.path)'..."
-        rm -rf '\(destination.path)'
-        cp -R '\(extractedApp.path)' '\(destination.path)'
-        xattr -dr com.apple.quarantine '\(destination.path)' 2>/dev/null || true
+        echo "Replacing old application at \(quotedDestination)..."
+        rm -rf \(quotedDestination)
+        cp -R \(quotedExtractedApp) \(quotedDestination)
+        xattr -dr com.apple.quarantine \(quotedDestination) 2>/dev/null || true
 
         echo "Relaunching updated application..."
-        open '\(destination.path)'
+        open \(quotedDestination)
 
         echo "Cleaning up temporary files..."
-        rm -rf '\(extractDir.path)'
+        rm -rf \(quotedExtractDir)
         rm -f "$0"
         echo "=== Update Successful: $(date) ==="
         """
@@ -256,10 +266,12 @@ public class UpdateChecker: ObservableObject {
         try? chmod.run()
         chmod.waitUntilExit()
 
+        let quotedScriptURL = shellSingleQuoted(scriptURL.path)
+
         // nohup과 백그라운드 서브쉘로 완전히 독립된 프로세스로 실행
         let launcher = Process()
         launcher.executableURL = URL(fileURLWithPath: "/bin/bash")
-        launcher.arguments     = ["-c", "nohup /bin/bash '\(scriptURL.path)' > /dev/null 2>&1 &"]
+        launcher.arguments     = ["-c", "nohup /bin/bash \(quotedScriptURL) > /dev/null 2>&1 &"]
         launcher.standardInput  = FileHandle.nullDevice
         launcher.standardOutput = FileHandle.nullDevice
         launcher.standardError  = FileHandle.nullDevice

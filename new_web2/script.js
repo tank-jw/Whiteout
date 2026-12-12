@@ -242,7 +242,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     u = ratio * uSplit;
                 } else {
                     const ratio = (t - tSplit) / (1.0 - tSplit);
-                    u = uSplit + ratio * (1.0 - tSplit);
+                    u = uSplit + ratio * (1.0 - uSplit);
                 }
                 const x = padX + u * graphW;
                 ctx.beginPath();

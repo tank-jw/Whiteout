@@ -12,6 +12,7 @@ final class MockDisplayService: DisplayServiceProtocol {
             blue: Array(repeating: 0.0, count: 256)
         )
     ]
+    var coupleSetToGetTables = false
     
     init() {
         for i in 0..<256 {
@@ -51,6 +52,9 @@ final class MockDisplayService: DisplayServiceProtocol {
         let gBuffer = greenTable != nil ? Array(UnsafeBufferPointer(start: greenTable, count: Int(capacity))) : []
         let bBuffer = blueTable != nil ? Array(UnsafeBufferPointer(start: blueTable, count: Int(capacity))) : []
         setDisplayTables[display] = (capacity: capacity, red: rBuffer, green: gBuffer, blue: bBuffer)
+        if coupleSetToGetTables {
+            getDisplayTables[display] = (red: rBuffer, green: gBuffer, blue: bBuffer)
+        }
         return .success
     }
 
@@ -59,16 +63,12 @@ final class MockDisplayService: DisplayServiceProtocol {
         return mockDisplayNames[displayID]
     }
 
-    var mockNightShiftActive = false
-    var mockNightShiftStrength: Float = 0.5
     var restoreColorSyncSettingsCalled = false
+    var restoreColorSyncCallCount = 0
 
     func restoreColorSyncSettings() {
         restoreColorSyncSettingsCalled = true
-    }
-
-    func getNightShiftStatus() -> (active: Bool, strength: Float) {
-        return (mockNightShiftActive, mockNightShiftStrength)
+        restoreColorSyncCallCount += 1
     }
 }
 
@@ -484,7 +484,7 @@ final class DisplayManagerTests: XCTestCase {
 
     @MainActor
     func testStatusBarControllerInitializationAndUpdates() {
-        let sc = StatusBarController(displayManager: dm, updateChecker: UpdateChecker())
+        let sc = StatusBarController(displayManager: dm, updateChecker: UpdateChecker(autoStart: false))
         XCTAssertNotNil(sc.statusItem)
         XCTAssertNotNil(sc.popover)
         XCTAssertEqual(sc.popover.behavior, .transient)
@@ -705,8 +705,8 @@ final class DisplayManagerTests: XCTestCase {
         displayService.getDisplayTables[2] = displayService.getDisplayTables[1]
         displayService.getDisplayTables[3] = displayService.getDisplayTables[1]
 
-        // Trigger configuration refresh via DisplayManager
-        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        // Trigger configuration refresh via systemEventService
+        systemEventService.triggerDisplayEvent()
 
         let updatedActive = dm.activeDisplaySettings
         XCTAssertEqual(updatedActive.count, 3)
@@ -740,7 +740,7 @@ final class DisplayManagerTests: XCTestCase {
 
     @MainActor
     func testStatusBarControllerLengthLockingDuringPopover() {
-        let updateChecker = UpdateChecker()
+        let updateChecker = UpdateChecker(autoStart: false)
         let controller = StatusBarController(displayManager: dm, updateChecker: updateChecker)
         
         // Enable with 20%
@@ -777,7 +777,7 @@ final class DisplayManagerTests: XCTestCase {
 
     @MainActor
     func testStatusBarControllerPopoverToggle() {
-        let updateChecker = UpdateChecker()
+        let updateChecker = UpdateChecker(autoStart: false)
         let controller = StatusBarController(displayManager: dm, updateChecker: updateChecker)
 
         let testWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
@@ -914,9 +914,6 @@ final class DisplayManagerTests: XCTestCase {
     }
 
     func testNightShiftActivePreservesWarmthOnNeutralTable() {
-        displayService.mockNightShiftActive = true
-        displayService.mockNightShiftStrength = 0.5
-
         dm.isAnimationEnabled = false
         dm.isEnabled = true
         dm.reduction = 10.0 / 30.0 // 10% whiteout reduction, maxOutput = 0.90
@@ -938,5 +935,182 @@ final class DisplayManagerTests: XCTestCase {
         dm.isEnabled = false
         dm.applyReduction()
         XCTAssertTrue(displayService.restoreColorSyncSettingsCalled)
+    }
+
+    func testMultiMonitorPerDisplayOffDoesNotTriggerGlobalColorSyncReset() {
+        let multiDisplayService = MockDisplayService()
+        multiDisplayService.activeDisplays = [1, 2]
+        multiDisplayService.getDisplayTables[2] = multiDisplayService.getDisplayTables[1]
+        multiDisplayService.mockDisplayNames[1] = "Built-in Display"
+        multiDisplayService.mockDisplayNames[2] = "External Monitor"
+
+        let multiDM = DisplayManager(
+            displayService: multiDisplayService,
+            clockService: clockService,
+            workspaceService: workspaceService,
+            appService: appService,
+            shortcutService: shortcutService,
+            systemEventService: systemEventService
+        )
+        multiDM.isAnimationEnabled = false
+
+        // Enable Monitor 1 at 20% and disable Monitor 2
+        multiDM.selectedDisplayID = "1"
+        multiDM.isEnabled = true
+        multiDM.reduction = 20.0 / 30.0 // 20% whitepoint reduction -> maxOutput = 0.80
+
+        multiDM.selectedDisplayID = "2"
+        multiDM.isEnabled = false
+        multiDM.reduction = 0.0
+
+        multiDisplayService.restoreColorSyncCallCount = 0
+        multiDM.applyReduction(animated: false)
+
+        // Monitor 1 must stay reduced (0.80), Monitor 2 at 1.0, and global ColorSync MUST NOT be reset
+        XCTAssertEqual(Double(multiDisplayService.setDisplayTables[1]!.red.last!), 0.80, accuracy: 0.005)
+        XCTAssertEqual(Double(multiDisplayService.setDisplayTables[2]!.red.last!), 1.0, accuracy: 0.005)
+        XCTAssertEqual(multiDisplayService.restoreColorSyncCallCount, 0)
+
+        // Once Monitor 1 is also disabled, all displays are unreduced -> global ColorSync restores cleanly
+        multiDM.selectedDisplayID = "1"
+        multiDM.isEnabled = false
+        XCTAssertEqual(Double(multiDisplayService.setDisplayTables[1]!.red.last!), 1.0, accuracy: 0.005)
+        XCTAssertEqual(multiDisplayService.restoreColorSyncCallCount, 1)
+    }
+
+    func testPerDisplaySelectionPreservesGlobalSettingsAndKeepsWatchdogActive() {
+        let multiDisplayService = MockDisplayService()
+        multiDisplayService.activeDisplays = [1, 2]
+        multiDisplayService.getDisplayTables[2] = multiDisplayService.getDisplayTables[1]
+
+        // Start with clean global defaults: enabled = true, reduction = 0.5 (15%)
+        UserDefaults.standard.removeObject(forKey: "displaySettings")
+        UserDefaults.standard.set(true, forKey: "whitePointEnabled")
+        UserDefaults.standard.set(0.5, forKey: "whitePointReduction")
+        UserDefaults.standard.set(4.0, forKey: "curveExponent")
+
+        let multiDM = DisplayManager(
+            displayService: multiDisplayService,
+            clockService: clockService,
+            workspaceService: workspaceService,
+            appService: appService,
+            shortcutService: shortcutService,
+            systemEventService: systemEventService
+        )
+        multiDM.isAnimationEnabled = false
+
+        // Select Monitor 2 and disable it individually
+        multiDM.selectedDisplayID = "2"
+        multiDM.isEnabled = false
+        multiDM.reduction = 0.0
+
+        // Global UserDefaults baseline for "all" must remain preserved
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "whitePointEnabled"))
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "whitePointReduction"), 0.5, accuracy: 0.0001)
+
+        // Even while picker is viewing disabled Monitor 2, Monitor 1 is still active.
+        // Simulate external gamma reset to 1.0 on Monitor 1 and trigger 2.0s hardware watchdog
+        let linear = (0..<256).map { CGGammaValue($0) / 255.0 }
+        multiDisplayService.getDisplayTables[1] = (red: linear, green: linear, blue: linear)
+        clockService.timersByInterval[2.0]?()
+
+        // Watchdog must restore Monitor 1 reduction (~0.85)
+        XCTAssertEqual(Double(multiDisplayService.setDisplayTables[1]!.red.last!), 0.85, accuracy: 0.005)
+
+        // Switching back to "all" restores the uncorrupted global baseline
+        multiDM.selectedDisplayID = "all"
+        XCTAssertTrue(multiDM.isEnabled)
+        XCTAssertEqual(multiDM.reduction, 0.5, accuracy: 0.0001)
+    }
+
+    func testSystemDisplayEventCapturesFreshBaselineBeforeReapplyingReduction() {
+        displayService.coupleSetToGetTables = true
+        dm.isAnimationEnabled = false
+        dm.isEnabled = true
+        dm.reduction = 10.0 / 30.0 // 10% reduction -> maxOutput = 0.90
+        dm.applyReduction()
+
+        // Verify hardware currently holds reduced neutral table
+        XCTAssertEqual(Double(displayService.getDisplayTables[1]!.red.last!), 0.90, accuracy: 0.005)
+        XCTAssertEqual(Double(displayService.getDisplayTables[1]!.blue.last!), 0.90, accuracy: 0.005)
+
+        // Simulate OS / External Night Shift installing a new warm baseline (R=1.0, G=0.88, B=0.70)
+        var rNew = [CGGammaValue](repeating: 0, count: 256)
+        var gNew = [CGGammaValue](repeating: 0, count: 256)
+        var bNew = [CGGammaValue](repeating: 0, count: 256)
+        for i in 0..<256 {
+            let t = CGGammaValue(i) / 255.0
+            rNew[i] = t
+            gNew[i] = t * 0.88
+            bNew[i] = t * 0.70
+        }
+        displayService.getDisplayTables[1] = (red: rNew, green: gNew, blue: bNew)
+
+        // System event fires: must capture new baseline BEFORE re-applying Whiteout reduction
+        systemEventService.triggerDisplayEvent()
+
+        let finalTable = displayService.setDisplayTables[1]!
+        XCTAssertEqual(Double(finalTable.red.last!), 0.90, accuracy: 0.005)
+        XCTAssertEqual(Double(finalTable.green.last!), 0.88 * 0.90, accuracy: 0.005)
+        XCTAssertEqual(Double(finalTable.blue.last!), 0.70 * 0.90, accuracy: 0.005)
+    }
+
+    func testAppRuleExitImmediatelyEvaluatesTimeRuleAndInlineEditSyncsState() {
+        dm.selectedDisplayID = "all"
+        dm.isEnabled = true
+        dm.reduction = 0.1
+
+        // Active midnight-crossing time rule (23:00 ~ 06:00 -> 0.5 reduction = 15%)
+        clockService.mockedDate = createMockDate(hour: 23, minute: 30)
+        let timeRule = TimeRule(startHour: 23, startMinute: 0, endHour: 6, endMinute: 0, reduction: 0.5, isEnabled: true)
+        dm.timeRules = [timeRule]
+        XCTAssertEqual(dm.activeTimeRuleId, timeRule.id)
+
+        // Add Safari AppRule (0.8 reduction = 24%, curve 6.0)
+        let safariRule = AppRule(bundleIdentifier: "com.apple.Safari", appName: "Safari", reduction: 0.8, curveExponent: 6.0, isEnabled: true)
+        dm.appRules = [safariRule]
+
+        // Switch focus to Safari -> AppRule overrides TimeRule
+        workspaceService.activeAppHandler?("com.apple.Safari", "Safari")
+        XCTAssertEqual(dm.activeRuleAppName, "Safari")
+        XCTAssertEqual(dm.reduction, 0.8, accuracy: 0.001)
+        XCTAssertEqual(dm.curveExponent, 6.0, accuracy: 0.001)
+
+        // Inline edit of active AppRule inside appRules array must sync global UI properties immediately
+        dm.appRules[0].reduction = 0.6
+        dm.appRules[0].curveExponent = 2.5
+        XCTAssertEqual(dm.reduction, 0.6, accuracy: 0.001)
+        XCTAssertEqual(dm.curveExponent, 2.5, accuracy: 0.001)
+
+        // Switch focus away from Safari -> TimeRule must resume IMMEDIATELY without waiting 30s timer
+        workspaceService.activeAppHandler?("com.apple.finder", "Finder")
+        XCTAssertNil(dm.activeRuleAppName)
+        XCTAssertEqual(dm.activeTimeRuleId, timeRule.id)
+        XCTAssertEqual(dm.reduction, 0.5, accuracy: 0.001)
+        XCTAssertEqual(Double(displayService.setDisplayTables[1]!.red.last!), 1.0 - 0.5 * 0.3, accuracy: 0.005)
+    }
+
+    @MainActor
+    func testWindowPositionStabilizerPreservesTopEdgeOnHeightChange() {
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 200, width: 320, height: 500), styleMask: .borderless, backing: .buffered, defer: false)
+        window.orderFront(nil)
+
+        let stabilizer = WindowPositionStabilizer.shared
+        stabilizer.releaseLock()
+        stabilizer.attach(to: window)
+
+        // Top edge (maxY) is 200 + 500 = 700
+        let initialLockedOrigin = stabilizer.shouldLock(window: window, newOrigin: NSPoint(x: 90, y: 195), newHeight: 500)
+        XCTAssertEqual(initialLockedOrigin.x, 100, accuracy: 0.001)
+        XCTAssertEqual(initialLockedOrigin.y, 200, accuracy: 0.001)
+
+        // Popover grows taller by +34pt (e.g. active rule banner appears): new height = 534
+        // Top edge must remain pinned at 700 -> new origin.y must shift downward to 700 - 534 = 166
+        let grownOrigin = stabilizer.shouldLock(window: window, newOrigin: NSPoint(x: 110, y: 210), newHeight: 534)
+        XCTAssertEqual(grownOrigin.x, 100, accuracy: 0.001)
+        XCTAssertEqual(grownOrigin.y, 166, accuracy: 0.001)
+        XCTAssertEqual(grownOrigin.y + 534, 700, accuracy: 0.001)
+
+        stabilizer.releaseLock()
     }
 }

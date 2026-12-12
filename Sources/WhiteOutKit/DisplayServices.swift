@@ -11,7 +11,6 @@ public protocol DisplayServiceProtocol {
     func setDisplayTransferByTable(_ display: CGDirectDisplayID, _ capacity: UInt32, _ redTable: UnsafePointer<CGGammaValue>?, _ greenTable: UnsafePointer<CGGammaValue>?, _ blueTable: UnsafePointer<CGGammaValue>?) -> CGError
     func getDisplayName(_ displayID: CGDirectDisplayID) -> String?
     func restoreColorSyncSettings()
-    func getNightShiftStatus() -> (active: Bool, strength: Float)
 }
 
 extension DisplayServiceProtocol {
@@ -20,9 +19,6 @@ extension DisplayServiceProtocol {
     }
     public func restoreColorSyncSettings() {
         CGDisplayRestoreColorSyncSettings()
-    }
-    public func getNightShiftStatus() -> (active: Bool, strength: Float) {
-        return (false, 0.0)
     }
 }
 
@@ -83,38 +79,6 @@ public struct LiveDisplayService: DisplayServiceProtocol {
 
     public func restoreColorSyncSettings() {
         CGDisplayRestoreColorSyncSettings()
-    }
-
-    private static let blueLightClient: AnyObject? = {
-        if let bundle = Bundle(path: "/System/Library/PrivateFrameworks/CoreBrightness.framework") {
-            bundle.load()
-            if let clientClass = NSClassFromString("CBBlueLightClient") as? NSObject.Type {
-                return clientClass.init()
-            }
-        }
-        return nil
-    }()
-
-    public func getNightShiftStatus() -> (active: Bool, strength: Float) {
-        guard let client = Self.blueLightClient else { return (false, 0.0) }
-        var buf = [UInt8](repeating: 0, count: 256)
-        let getStatusSel = NSSelectorFromString("getBlueLightStatus:")
-        if client.responds(to: getStatusSel) {
-            typealias GetStatusFunc = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer) -> Bool
-            let fn = unsafeBitCast(client.method(for: getStatusSel), to: GetStatusFunc.self)
-            let ok = fn(client, getStatusSel, &buf)
-            if ok && buf[0] != 0 {
-                var strength: Float = 0.5
-                let strSel = NSSelectorFromString("getStrength:")
-                if client.responds(to: strSel) {
-                    typealias GetStrFunc = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<Float>) -> Bool
-                    let strFn = unsafeBitCast(client.method(for: strSel), to: GetStrFunc.self)
-                    _ = strFn(client, strSel, &strength)
-                }
-                return (true, strength)
-            }
-        }
-        return (false, 0.0)
     }
 }
 

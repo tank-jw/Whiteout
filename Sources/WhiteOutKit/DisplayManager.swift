@@ -21,7 +21,7 @@ public class DisplayManager: ObservableObject {
 
     @Published public var reduction: Double {
         didSet {
-            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil {
+            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil && selectedDisplayID == "all" {
                 UserDefaults.standard.set(reduction, forKey: Keys.reduction)
             }
             handleUserAdjustedReduction(reduction)
@@ -30,7 +30,7 @@ public class DisplayManager: ObservableObject {
 
     @Published public var isEnabled: Bool {
         didSet {
-            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil {
+            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil && selectedDisplayID == "all" {
                 UserDefaults.standard.set(isEnabled, forKey: Keys.isEnabled)
             }
             handleUserAdjustedEnabled(isEnabled)
@@ -39,7 +39,7 @@ public class DisplayManager: ObservableObject {
 
     @Published public var curveExponent: Double {
         didSet {
-            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil {
+            if !isSyncingProperties && activeRuleAppName == nil && activeTimeRuleId == nil && selectedDisplayID == "all" {
                 UserDefaults.standard.set(curveExponent, forKey: Keys.curveExponent)
             }
             handleUserAdjustedExponent(curveExponent)
@@ -147,6 +147,7 @@ public class DisplayManager: ObservableObject {
             if let data = try? JSONEncoder().encode(appRules) {
                 UserDefaults.standard.set(data, forKey: Keys.appRules)
             }
+            syncActiveAppRuleToGlobalPropertiesIfNeeded()
         }
     }
 
@@ -203,7 +204,6 @@ public class DisplayManager: ObservableObject {
     private var timeRuleTimer: ClockTimer?
     private var hardwareWatchdogTimer: ClockTimer?
     private var willTerminateObserver: NSObjectProtocol?
-    private var screenParamsObserver: NSObjectProtocol?
 
     private let tableSize = 256
     private var gammaBufferR: [CGGammaValue] = [CGGammaValue](repeating: 0, count: 256)
@@ -226,9 +226,23 @@ public class DisplayManager: ObservableObject {
     private var displayTransitions: [CGDirectDisplayID: DisplayTransitionState] = [:]
     private var currentAppliedReductions: [CGDirectDisplayID: Double] = [:]
     private var currentAppliedExponents: [CGDirectDisplayID: Double] = [:]
+    private var hasAppliedHardwareGamma = false
 
-    public var lastActiveAppBundleIdentifier: String?
-    public var lastActiveAppName: String?
+    @Published public var lastActiveAppBundleIdentifier: String?
+    @Published public var lastActiveAppName: String?
+
+    public var canAddLastActiveAppRule: Bool {
+        guard let bundleID = lastActiveAppBundleIdentifier,
+              let name = lastActiveAppName, !name.isEmpty else { return false }
+        return !appRules.contains(where: { $0.bundleIdentifier == bundleID })
+    }
+
+    public func refreshLastActiveApp() {
+        if let front = workspaceService.getFrontmostApplication() {
+            self.lastActiveAppBundleIdentifier = front.bundleIdentifier
+            self.lastActiveAppName = front.appName
+        }
+    }
 
     // MARK: - Init
 
@@ -304,8 +318,12 @@ public class DisplayManager: ObservableObject {
             }
         }
 
+        if selectedDisplayID != "all" {
+            syncSelectedDisplayToGlobalProperties()
+        }
+
         // Re-apply saved setting on launch
-        if savedEnabled && savedReduction > 0 {
+        if hasAnyActiveDisplayReduction {
             applyReduction(animated: false)
         }
 
@@ -329,15 +347,6 @@ public class DisplayManager: ObservableObject {
 
         // Observe system display environment changes (Night Shift, Sleep/Wake, Screen parameters, Unlock)
         self.displayEventSubscription = systemEventService.observeSystemDisplayEvents { [weak self] in
-            self?.handleSystemDisplayEnvironmentChanged()
-        }
-
-        // 모니터 연결/해제 시 디스플레이 구성 갱신
-        self.screenParamsObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
             self?.handleSystemDisplayEnvironmentChanged()
         }
 
@@ -373,13 +382,49 @@ public class DisplayManager: ObservableObject {
         if let obs = willTerminateObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-        if let obs = screenParamsObserver {
-            NotificationCenter.default.removeObserver(obs)
-        }
         restoreOriginalTables()
     }
 
     // MARK: - Public API
+
+    private func effectiveTarget(for displayID: CGDirectDisplayID) -> (reduction: Double, exponent: Double, isEnabled: Bool) {
+        if let appRule = currentActiveAppRule {
+            return (appRule.reduction, appRule.curveExponent, appRule.isEnabled)
+        } else if let timeRule = currentActiveTimeRule {
+            if selectedDisplayID == "all" {
+                return (timeRule.reduction, curveExponent, isEnabled)
+            } else {
+                let setting = displaySettings[String(displayID)]
+                return (timeRule.reduction, setting?.curveExponent ?? curveExponent, setting?.isEnabled ?? isEnabled)
+            }
+        } else {
+            let key = String(displayID)
+            if let setting = displaySettings[key] {
+                return (setting.reduction, setting.curveExponent, setting.isEnabled)
+            }
+            return (reduction, curveExponent, isEnabled)
+        }
+    }
+
+    public var hasAnyActiveDisplayReduction: Bool {
+        for displayID in originalTables.keys {
+            let target = effectiveTarget(for: displayID)
+            if target.isEnabled && target.reduction > 0.001 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func restoreColorSyncIfAllDisplaysUnreduced() {
+        guard hasAppliedHardwareGamma else { return }
+        let noTargetActive = !hasAnyActiveDisplayReduction
+        let noAppliedActive = originalTables.keys.allSatisfy { (currentAppliedReductions[$0] ?? 0.0) <= 0.001 }
+        if noTargetActive && noAppliedActive {
+            hasAppliedHardwareGamma = false
+            displayService.restoreColorSyncSettings()
+        }
+    }
 
     /// Apply the current `reduction` value to active displays.
     public func applyReduction(animated: Bool = true) {
@@ -398,8 +443,6 @@ public class DisplayManager: ObservableObject {
             }
         }
 
-        let currentActiveAppRule = self.currentActiveAppRule
-        let currentActiveTimeRule = self.currentActiveTimeRule
         let shouldAnimate = animated && isAnimationEnabled
 
         if !shouldAnimate {
@@ -408,29 +451,10 @@ public class DisplayManager: ObservableObject {
             displayTransitions.removeAll()
         }
 
-        for (displayID, _) in originalTables {
-            let targetReduction: Double
-            let targetExponent: Double
-            let targetEnabled: Bool
-
-            if let appRule = currentActiveAppRule {
-                targetReduction = appRule.reduction
-                targetExponent = appRule.curveExponent
-                targetEnabled = appRule.isEnabled
-            } else if let timeRule = currentActiveTimeRule {
-                targetReduction = timeRule.reduction
-                targetExponent = curveExponent
-                targetEnabled = isEnabled
-            } else {
-                let key = String(displayID)
-                let setting = displaySettings[key] ?? DisplaySetting(displayID: displayID, name: getDisplayName(displayID), reduction: reduction, curveExponent: curveExponent, isEnabled: isEnabled)
-                targetReduction = setting.reduction
-                targetExponent = setting.curveExponent
-                targetEnabled = setting.isEnabled
-            }
-
-            let finalTargetReduction = targetEnabled ? targetReduction : 0.0
-            let finalTargetExponent = targetExponent
+        for displayID in originalTables.keys.sorted() {
+            let target = effectiveTarget(for: displayID)
+            let finalTargetReduction = target.isEnabled ? target.reduction : 0.0
+            let finalTargetExponent = target.exponent
 
             if !shouldAnimate {
                 currentAppliedReductions[displayID] = finalTargetReduction
@@ -470,11 +494,14 @@ public class DisplayManager: ObservableObject {
             if displayTransitions.isEmpty {
                 transitionTimer?.invalidate()
                 transitionTimer = nil
+                restoreColorSyncIfAllDisplaysUnreduced()
             } else if transitionTimer == nil {
                 transitionTimer = clockService.scheduleRepeatingTimer(interval: 1.0 / 60.0) { [weak self] in
                     self?.transitionTick()
                 }
             }
+        } else {
+            restoreColorSyncIfAllDisplaysUnreduced()
         }
     }
 
@@ -519,6 +546,7 @@ public class DisplayManager: ObservableObject {
         if displayTransitions.isEmpty {
             transitionTimer?.invalidate()
             transitionTimer = nil
+            restoreColorSyncIfAllDisplaysUnreduced()
         }
     }
 
@@ -530,10 +558,10 @@ public class DisplayManager: ObservableObject {
             var g = tables.green
             var b = tables.blue
             _ = displayService.setDisplayTransferByTable(displayID, UInt32(tableSize), &r, &g, &b)
-            displayService.restoreColorSyncSettings()
             return
         }
 
+        hasAppliedHardwareGamma = true
         let maxOutput = CGGammaValue(1.0 - reduction * 0.3)
         let exp = CGGammaValue(exponent)
 
@@ -559,7 +587,12 @@ public class DisplayManager: ObservableObject {
     /// Restore original tables and quit.
     public func quit() {
         restoreOriginalTables()
-        exit(0)
+        UserDefaults.standard.synchronize()
+        if NSApp != nil {
+            NSApplication.shared.terminate(nil)
+        } else {
+            exit(0)
+        }
     }
 
     // MARK: - Monitor/App Rule Management
@@ -600,7 +633,9 @@ public class DisplayManager: ObservableObject {
 
         if activeRuleAppName == rule.appName {
             activeRuleAppName = nil
+            activeTimeRuleId = nil
             syncSelectedDisplayToGlobalProperties()
+            evaluateTimeRules(shouldApply: false)
             applyReduction()
         }
     }
@@ -631,8 +666,12 @@ public class DisplayManager: ObservableObject {
         }
     }
 
-    public func evaluateTimeRules() {
-        guard isEnabled else {
+    public func evaluateTimeRules(shouldApply: Bool = true) {
+        let anyDisplayEnabled: Bool = (selectedDisplayID == "all")
+            ? isEnabled
+            : (isEnabled || originalTables.keys.contains { displaySettings[String($0)]?.isEnabled == true })
+
+        guard anyDisplayEnabled else {
             if activeTimeRuleId != nil {
                 activeTimeRuleId = nil
             }
@@ -678,22 +717,41 @@ public class DisplayManager: ObservableObject {
                 self.reduction = rule.reduction
                 isSyncingProperties = false
                 
-                applyReduction()
+                if shouldApply {
+                    applyReduction()
+                }
             } else {
                 // Same rule remains active, but check if reduction property changed
                 if abs(self.reduction - rule.reduction) > 0.001 {
                     isSyncingProperties = true
                     self.reduction = rule.reduction
                     isSyncingProperties = false
-                    applyReduction()
+                    if shouldApply {
+                        applyReduction()
+                    }
                 }
             }
         } else {
             if activeTimeRuleId != nil {
                 activeTimeRuleId = nil
                 syncSelectedDisplayToGlobalProperties()
-                applyReduction()
+                if shouldApply {
+                    applyReduction()
+                }
             }
+        }
+    }
+
+    private func syncActiveAppRuleToGlobalPropertiesIfNeeded() {
+        guard !isSyncingProperties, let rule = currentActiveAppRule else { return }
+        if abs(self.reduction - rule.reduction) > 0.001 ||
+           abs(self.curveExponent - rule.curveExponent) > 0.001 ||
+           self.isEnabled != rule.isEnabled {
+            isSyncingProperties = true
+            self.reduction = rule.reduction
+            self.curveExponent = rule.curveExponent
+            self.isEnabled = rule.isEnabled
+            isSyncingProperties = false
         }
     }
 
@@ -817,7 +875,9 @@ public class DisplayManager: ObservableObject {
         } else {
             if activeRuleAppName != nil {
                 activeRuleAppName = nil
+                activeTimeRuleId = nil
                 syncSelectedDisplayToGlobalProperties()
+                evaluateTimeRules(shouldApply: false)
                 applyReduction()
             }
         }
@@ -858,11 +918,13 @@ public class DisplayManager: ObservableObject {
         displayTransitions.removeAll()
         currentAppliedReductions.removeAll()
         currentAppliedExponents.removeAll()
+        hasAppliedHardwareGamma = false
         guard !originalTables.isEmpty else {
             displayService.restoreColorSyncSettings()
             return
         }
-        for (displayID, tables) in originalTables {
+        for displayID in originalTables.keys.sorted() {
+            guard let tables = originalTables[displayID] else { continue }
             var r = tables.red
             var g = tables.green
             var b = tables.blue
@@ -872,9 +934,22 @@ public class DisplayManager: ObservableObject {
     }
 
     /// 모니터 연결/해제 시 호출 — 새 디스플레이 추가, 제거된 디스플레이 정리
-    private func refreshDisplayConfiguration() {
+    private func refreshDisplayConfiguration(applyImmediately: Bool = true) {
         let currentIDs = Set(activeDisplayIDs())
         let knownIDs   = Set(originalTables.keys)
+
+        let baselineReduction: Double
+        let baselineExponent: Double
+        let baselineEnabled: Bool
+        if selectedDisplayID == "all" {
+            baselineReduction = reduction
+            baselineExponent = curveExponent
+            baselineEnabled = isEnabled
+        } else {
+            baselineReduction = UserDefaults.standard.double(forKey: Keys.reduction)
+            baselineExponent = UserDefaults.standard.object(forKey: Keys.curveExponent) as? Double ?? 4.0
+            baselineEnabled = UserDefaults.standard.bool(forKey: Keys.isEnabled)
+        }
 
         // 새로 연결된 모니터: 원본 테이블 저장 후 즉시 감소 적용
         for id in currentIDs.subtracting(knownIDs) {
@@ -894,7 +969,7 @@ public class DisplayManager: ObservableObject {
             let key = String(id)
             let detectedName = getDisplayName(id)
             if displaySettings[key] == nil {
-                displaySettings[key] = DisplaySetting(displayID: id, name: detectedName, reduction: reduction, curveExponent: curveExponent, isEnabled: isEnabled)
+                displaySettings[key] = DisplaySetting(displayID: id, name: detectedName, reduction: baselineReduction, curveExponent: baselineExponent, isEnabled: baselineEnabled)
             } else if !detectedName.isEmpty {
                 displaySettings[key]?.name = detectedName
             }
@@ -908,7 +983,13 @@ public class DisplayManager: ObservableObject {
             currentAppliedExponents.removeValue(forKey: id)
         }
 
-        applyReduction(animated: false)
+        if selectedDisplayID != "all" && !currentIDs.contains(where: { String($0) == selectedDisplayID }) {
+            selectedDisplayID = "all"
+        }
+
+        if applyImmediately {
+            applyReduction(animated: false)
+        }
     }
 
     /// 로그인 시 자동 실행 등록/해제 동기화
@@ -935,26 +1016,24 @@ public class DisplayManager: ObservableObject {
     // MARK: - Hardware Synchronization & Night Shift Recovery
 
     public func handleSystemDisplayEnvironmentChanged() {
-        refreshDisplayConfiguration()
-        if isEnabled && reduction > 0.001 {
-            synchronizeHardwareGamma(forceReapply: true)
-        } else {
-            // Whiteout is off. Update originalTables to track the current system baseline.
-            for displayID in activeDisplayIDs() {
-                var r = [CGGammaValue](repeating: 0, count: tableSize)
-                var g = [CGGammaValue](repeating: 0, count: tableSize)
-                var b = [CGGammaValue](repeating: 0, count: tableSize)
-                var count: UInt32 = 0
-                let err = displayService.getDisplayTransferByTable(displayID, UInt32(tableSize), &r, &g, &b, &count)
-                if (err == .success || err.rawValue == 0), count == tableSize, r[tableSize - 1] >= 0.95 {
-                    originalTables[displayID] = (red: r, green: g, blue: b)
-                }
+        refreshDisplayConfiguration(applyImmediately: false)
+        for displayID in activeDisplayIDs() {
+            var r = [CGGammaValue](repeating: 0, count: tableSize)
+            var g = [CGGammaValue](repeating: 0, count: tableSize)
+            var b = [CGGammaValue](repeating: 0, count: tableSize)
+            var count: UInt32 = 0
+            let err = displayService.getDisplayTransferByTable(displayID, UInt32(tableSize), &r, &g, &b, &count)
+            if (err == .success || err.rawValue == 0), count == tableSize, r[tableSize - 1] >= 0.95, !isTableDistorted(red: r, green: g, blue: b) {
+                originalTables[displayID] = (red: r, green: g, blue: b)
             }
+        }
+        if hasAnyActiveDisplayReduction {
+            applyReduction(animated: false)
         }
     }
 
     public func verifyAndSynchronizeHardwareGamma() {
-        guard isEnabled && reduction > 0.001 else { return }
+        guard hasAnyActiveDisplayReduction else { return }
         guard displayTransitions.isEmpty else { return }
         synchronizeHardwareGamma(forceReapply: false)
     }
@@ -970,28 +1049,10 @@ public class DisplayManager: ObservableObject {
             guard err == .success || err.rawValue == 0, count == tableSize else { continue }
             
             let rLast = r[tableSize - 1]
-            
-            let currentActiveAppRule = self.currentActiveAppRule
-            let currentActiveTimeRule = self.currentActiveTimeRule
-            let targetReduction: Double
-            let targetExponent: Double
-            let targetEnabled: Bool
-
-            if let appRule = currentActiveAppRule {
-                targetReduction = appRule.reduction
-                targetExponent = appRule.curveExponent
-                targetEnabled = appRule.isEnabled
-            } else if let timeRule = currentActiveTimeRule {
-                targetReduction = timeRule.reduction
-                targetExponent = curveExponent
-                targetEnabled = isEnabled
-            } else {
-                let key = String(displayID)
-                let setting = displaySettings[key] ?? DisplaySetting(displayID: displayID, name: getDisplayName(displayID), reduction: reduction, curveExponent: curveExponent, isEnabled: isEnabled)
-                targetReduction = setting.reduction
-                targetExponent = setting.curveExponent
-                targetEnabled = setting.isEnabled
-            }
+            let target = effectiveTarget(for: displayID)
+            let targetReduction = target.reduction
+            let targetExponent = target.exponent
+            let targetEnabled = target.isEnabled
             
             guard targetEnabled && targetReduction > 0.001 else { continue }
             let expectedMaxOutput = CGGammaValue(1.0 - targetReduction * 0.3)

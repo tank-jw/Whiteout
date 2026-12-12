@@ -41,7 +41,7 @@ struct CurveGraphView: View {
                         u = ratio * uSplit
                     } else {
                         let ratio = (t - tSplit) / (1.0 - tSplit)
-                        u = uSplit + ratio * (1.0 - tSplit)
+                        u = uSplit + ratio * (1.0 - uSplit)
                     }
                     let x = CGFloat(u) * w
                     p.move(to: CGPoint(x: x, y: 0))

@@ -168,6 +168,7 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
         }
 
         isClosedByButton = false
+        displayManager.refreshLastActiveApp()
         let currentWidth = sender.frame.width
         if currentWidth > 0 {
             openItemLength = currentWidth

@@ -66,7 +66,7 @@ final class AppInstanceGuardTests: XCTestCase {
             shortcutService: shortcutService,
             systemEventService: systemEventService
         )
-        let uc = UpdateChecker()
+        let uc = UpdateChecker(autoStart: false)
         let sbc = StatusBarController(displayManager: dm, updateChecker: uc)
 
         let testWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)

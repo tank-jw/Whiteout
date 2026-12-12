@@ -10,7 +10,8 @@ public final class WindowPositionStabilizer: NSObject {
 
     private var isSwizzled = false
     private weak var targetWindow: NSWindow?
-    private var lockedOrigin: NSPoint?
+    private var lockedOriginX: CGFloat?
+    private var lockedMaxY: CGFloat?
 
     public func start() {
         guard !isSwizzled else { return }
@@ -34,19 +35,27 @@ public final class WindowPositionStabilizer: NSObject {
         }
     }
 
+    private func isValidOnScreenFrame(_ frame: NSRect) -> Bool {
+        if !NSScreen.screens.isEmpty {
+            return NSScreen.screens.contains { $0.frame.insetBy(dx: -60, dy: -60).intersects(frame) }
+        }
+        return frame.origin.x > -2000 && frame.origin.y > -2000
+    }
+
     public func attach(to window: NSWindow, yOffset: CGFloat = 0) {
         start()
 
         // If already locked for this exact window, avoid re-applying offset or overwriting origin
-        if targetWindow === window, lockedOrigin != nil {
+        if targetWindow === window, lockedOriginX != nil, lockedMaxY != nil {
             return
         }
 
         self.targetWindow = window
-        if window.frame.origin.x > 0 && window.frame.origin.y > 0 {
+        if isValidOnScreenFrame(window.frame) {
             var targetOrigin = window.frame.origin
             targetOrigin.y += yOffset
-            self.lockedOrigin = targetOrigin
+            self.lockedOriginX = targetOrigin.x
+            self.lockedMaxY = targetOrigin.y + window.frame.height
             if yOffset != 0 {
                 window.setFrameOrigin(targetOrigin)
             }
@@ -78,25 +87,26 @@ public final class WindowPositionStabilizer: NSObject {
     }
 
     @objc private func handleWindowClosed() {
-        lockedOrigin = nil
+        lockedOriginX = nil
+        lockedMaxY = nil
         targetWindow = nil
     }
 
     public func releaseLock() {
-        lockedOrigin = nil
+        lockedOriginX = nil
+        lockedMaxY = nil
         targetWindow = nil
     }
 
-    public func shouldLock(window: NSWindow, newOrigin: NSPoint) -> NSPoint {
-        guard window === targetWindow else {
+    public func shouldLock(window: NSWindow, newOrigin: NSPoint, newHeight: CGFloat? = nil) -> NSPoint {
+        guard window === targetWindow,
+              let lockedX = lockedOriginX,
+              let lockedTopY = lockedMaxY else {
             return newOrigin
         }
 
-        if let locked = lockedOrigin {
-            return locked
-        } else {
-            return newOrigin
-        }
+        let effectiveHeight = newHeight ?? window.frame.height
+        return NSPoint(x: lockedX, y: lockedTopY - effectiveHeight)
     }
 }
 
@@ -108,14 +118,14 @@ extension NSWindow {
 
     @objc func whiteout_setFrame(_ rect: NSRect, display: Bool) {
         var finalRect = rect
-        let finalOrigin = WindowPositionStabilizer.shared.shouldLock(window: self, newOrigin: rect.origin)
+        let finalOrigin = WindowPositionStabilizer.shared.shouldLock(window: self, newOrigin: rect.origin, newHeight: rect.size.height)
         finalRect.origin = finalOrigin
         self.whiteout_setFrame(finalRect, display: display)
     }
 
     @objc func whiteout_setFrame(_ rect: NSRect, display: Bool, animate: Bool) {
         var finalRect = rect
-        let finalOrigin = WindowPositionStabilizer.shared.shouldLock(window: self, newOrigin: rect.origin)
+        let finalOrigin = WindowPositionStabilizer.shared.shouldLock(window: self, newOrigin: rect.origin, newHeight: rect.size.height)
         finalRect.origin = finalOrigin
         self.whiteout_setFrame(finalRect, display: display, animate: animate)
     }

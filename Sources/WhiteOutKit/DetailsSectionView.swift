@@ -278,19 +278,26 @@ struct DetailsSectionView: View {
                         dm.addAppRuleForLastActiveApp()
                     }
                 } label: {
-                    HStack(spacing: 2) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
-                        Text(LocalizedStrings.add(lang: lang))
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.1))
-                    .clipShape(Capsule())
+                    let btnText: String = {
+                        if let appName = dm.lastActiveAppName, !appName.isEmpty {
+                            return LocalizedStrings.addRuleBtn(lang: lang, appName: appName)
+                        }
+                        return "+ " + LocalizedStrings.add(lang: lang)
+                    }()
+                    Text(btnText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.1))
+                        .clipShape(Capsule())
+                        .frame(maxWidth: 145, alignment: .trailing)
                 }
                 .buttonStyle(.plain)
+                .disabled(!dm.canAddLastActiveAppRule)
+                .opacity(dm.canAddLastActiveAppRule ? 1.0 : 0.45)
             }
 
             if dm.appRules.isEmpty {
